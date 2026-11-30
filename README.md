@@ -7,41 +7,37 @@ Infrastructure and GitOps code for **TicketForge**, running on a self-managed **
 
 ---
 
-## ⏸️ Checkpoint: 30 November 2026
+## ⏸️ Checkpoint: 1 December 2026
 
-**Resume at: `terraform/persistent/wif.tf`**
-
-**Work in progress is on the branch `feature/apis-and-registry`**, not yet merged into `main`.
+**`terraform/persistent/` is complete and applied. Resume at: `terraform/session/`** (not created yet).
 
 | Phase | Status |
 |---|---|
 | 0. Prepare GCP (project, quotas, budget alert, sign-in) | ✅ Done |
 | 1. Push application code to GitHub | ✅ Done |
 | Terraform state bucket (created in the GCP console) | ✅ Done |
-| **2. Terraform `persistent/`** | 🟡 **In progress** |
-| 2b. Terraform `session/` | ⬜ |
+| 2. Terraform `persistent/` | ✅ Done |
+| **2b. Terraform `session/`** | ⬜ **Next** |
 | 3. Ansible and k3s | ⬜ |
 | 4. Cluster add-ons (storage, ingress, secrets, Argo CD) | ⬜ |
 | 5. Helm charts, database and apps | ⬜ |
 | 6. CI/CD (GitHub Actions + Argo CD) | ⬜ |
 | 7. Monitoring, security and backups | ⬜ |
 
-| `terraform/persistent/` file | Status |
+| `terraform/persistent/` file | Contents |
 |---|---|
-| `versions.tf`, `backend.tf`, `providers.tf`, `variables.tf` | ✅ Written, `init` works |
-| `apis.tf` (12 APIs) | ✅ Written and **applied** |
-| `registry.tf` (Artifact Registry) | ✅ Written, not applied |
-| `iam.tf` (5 service accounts, 7 role grants) | ✅ Written, not applied |
-| `wif.tf` (GitHub sign-in without keys) | ⬜ **Next** |
-| `secrets.tf` | ⬜ |
-| `storage.tf` | ⬜ |
-| `outputs.tf` | ⬜ |
+| `versions.tf`, `backend.tf`, `providers.tf`, `variables.tf` | Providers (`google`, `random`), GCS backend and inputs |
+| `apis.tf` | 12 APIs |
+| `registry.tf` | Artifact Registry repository |
+| `iam.tf` | 5 service accounts, 7 role grants |
+| `wif.tf` | GitHub sign-in without keys |
+| `secrets.tf` | 9 generated secrets and per-secret access |
+| `storage.tf` | Backup bucket (files are deleted 30 days after creation) |
+| `outputs.tf` | Registry URL, Workload Identity provider, service account emails, backup bucket name |
 
-**Agreed approach:** write all `persistent/` files first (run `fmt`, `validate` and `plan` after each), then `apply`, commit, open a pull request and merge.
+**Expected `terraform plan` in `persistent/`:** `No changes`.
 
-**Expected `terraform plan` at this checkpoint:** `13 to add, 0 to change, 0 to destroy`.
-
-**Cloud cost at this checkpoint:** no VMs, disks, NAT or load balancer have been created. Only APIs are enabled, plus the small state bucket.
+**Cloud cost at this checkpoint:** no VMs, disks, NAT or load balancer have been created. The persistent resources, including the registry, secrets and buckets, remain between sessions and can incur charges as they are used.
 
 ---
 
@@ -63,13 +59,13 @@ Ansible is **not** installed on your computer. It runs on the `ansible-control` 
 
 ```bash
 gh auth login
+gh auth setup-git                        # lets git push use your GitHub CLI sign-in
 git clone https://github.com/B0TL0F/Ticketforge.git
 git clone https://github.com/B0TL0F/ticketforge-deploy.git
 cd ticketforge-deploy
-git switch feature/apis-and-registry
 ```
 
-If the branch no longer exists, it has been merged. Stay on `main` and check this checkpoint again.
+Work from an up-to-date `main`.
 
 ### 3. Set your Git identity for each repository
 
@@ -160,44 +156,25 @@ The state bucket is outside both stacks. **Never delete it between sessions.**
 
 ---
 
-## 📝 Next steps in `persistent/`
+## 📝 Next steps
 
-### `wif.tf` (expected plan afterwards: 16 to add)
+### `terraform/session/`
 
-1. `google_iam_workload_identity_pool` named `github`: `workload_identity_pool_id = "github-pool"`, a `display_name`, `depends_on` the API resource.
-2. `google_iam_workload_identity_pool_provider` named `github`:
-   * `workload_identity_pool_id` = the pool's `.workload_identity_pool_id`
-   * `workload_identity_pool_provider_id = "github-provider"`
-   * `attribute_mapping`: `"google.subject"` → `"assertion.sub"`, `"attribute.repository"` → `"assertion.repository"`
-   * `attribute_condition = "assertion.repository == 'B0TL0F/Ticketforge'"`
-   * `oidc` block: `issuer_uri = "https://token.actions.githubusercontent.com"`
-3. `google_service_account_iam_member`: on the `ci_build` account's `.name`, role `roles/iam.workloadIdentityUser`, member
-   `principalSet://iam.googleapis.com/<pool .name>/attribute.repository/B0TL0F/Ticketforge`
+Create it as a separate stack with backend prefix `session`, following the design decisions above:
 
-Deleted pools and providers keep their names reserved for a while, so keep these in `persistent/`.
+1. VPC and subnet
+2. Firewall rules and Cloud NAT
+3. `ansible-control`, the k3s server and the agent instance group
+4. External HTTP load balancer and static IP
 
-### `secrets.tf`
-
-* Add the `hashicorp/random` provider to `versions.tf`, then run `terraform init` again.
-* `random_password` → `google_secret_manager_secret` → `google_secret_manager_secret_version`.
-* Secrets: JWT signing key (32+ characters), PostgreSQL admin password, one DB password each for auth, project, ticket and notification, RabbitMQ password, k3s token, Grafana admin password.
-* Grant `roles/secretmanager.secretAccessor` per secret: `external_secrets` for app secrets, `ansible` for the k3s token.
-* Generated values are stored in Terraform state, so keep the state bucket private.
-
-### `storage.tf`
-
-* `google_storage_bucket` for backups: uniform access, public access prevention, versioning, lifecycle delete after 30 days.
-* `google_storage_bucket_iam_member`: `backup` account gets `roles/storage.objectCreator`.
-
-### `outputs.tf`
-
-Registry URL, Workload Identity provider name, service account emails, backup bucket name.
+It needs its own `terraform.tfvars` and `backend.hcl`, which Git ignores. Check each plan carefully: this is where VM and networking costs start.
 
 ### To solve in later phases (k3s is not GKE)
 
 * The persistent disk CSI driver needs credentials and permission to manage disks.
 * containerd on the k3s nodes needs a way to sign in to Artifact Registry.
 * External Secrets and the backup job need a way to authenticate to Google APIs.
+* Restoring a backup needs read access. The `backup` account can only create objects, so use a unique name for each backup.
 
 ---
 
