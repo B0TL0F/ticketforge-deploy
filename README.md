@@ -9,7 +9,9 @@ Infrastructure and GitOps code for **TicketForge**, running on a self-managed **
 
 ## ⏸️ Checkpoint: 1 December 2026
 
-**`terraform/persistent/` is complete and applied. Resume at: `terraform/session/`** (not created yet).
+**`terraform/session/` is written but not applied. Resume at: `terraform apply` in `terraform/session/`.**
+
+**This work is on the branch `feature/session-network`**, not yet merged into `main`.
 
 | Phase | Status |
 |---|---|
@@ -17,7 +19,7 @@ Infrastructure and GitOps code for **TicketForge**, running on a self-managed **
 | 1. Push application code to GitHub | ✅ Done |
 | Terraform state bucket (created in the GCP console) | ✅ Done |
 | 2. Terraform `persistent/` | ✅ Done |
-| **2b. Terraform `session/`** | ⬜ **Next** |
+| **2b. Terraform `session/`** | 🟡 **Code written, apply pending** |
 | 3. Ansible and k3s | ⬜ |
 | 4. Cluster add-ons (storage, ingress, secrets, Argo CD) | ⬜ |
 | 5. Helm charts, database and apps | ⬜ |
@@ -35,7 +37,18 @@ Infrastructure and GitOps code for **TicketForge**, running on a self-managed **
 | `storage.tf` | Backup bucket (files are deleted 30 days after creation) |
 | `outputs.tf` | Registry URL, Workload Identity provider, service account emails, backup bucket name |
 
-**Expected `terraform plan` in `persistent/`:** `No changes`.
+| `terraform/session/` file | Contents |
+|---|---|
+| `versions.tf`, `backend.tf`, `providers.tf`, `variables.tf` | `google` provider, GCS backend (prefix `session`) and inputs, including `zone` |
+| `network.tf` | VPC and subnet `10.10.0.0/24` |
+| `firewall.tf` | IAP SSH, internal traffic, load balancer to NodePort 30080 |
+| `nat.tf` | Cloud Router and Cloud NAT |
+| `ansible.tf` | `ansible-control` VM (Ansible is not installed yet) |
+| `k3s.tf` | k3s server VM, agent instance template and group of 2 (k3s is not installed yet) |
+| `loadbalancer.tf` | Static IP and HTTP load balancer with a TCP health check |
+| `outputs.tf` | Load balancer IP, VM and group names, server private IP, zone |
+
+**Expected `terraform plan`:** `No changes` in `persistent/`, and `17 to add, 0 to change, 0 to destroy` in `session/` (before apply).
 
 **Cloud cost at this checkpoint:** no VMs, disks, NAT or load balancer have been created. The persistent resources, including the registry, secrets and buckets, remain between sessions and can incur charges as they are used.
 
@@ -65,7 +78,13 @@ git clone https://github.com/B0TL0F/ticketforge-deploy.git
 cd ticketforge-deploy
 ```
 
-Work from an up-to-date `main`.
+While the checkpoint names a feature branch, switch to it:
+
+```bash
+git switch feature/session-network
+```
+
+If the branch no longer exists, it has been merged. Stay on an up-to-date `main` and check the checkpoint again.
 
 ### 3. Set your Git identity for each repository
 
@@ -86,7 +105,7 @@ gcloud projects list                     # shows your project ID
 
 ### 5. Recreate the two files that Git ignores
 
-These are deliberately not in the repo. Create both in `terraform/persistent/`, replacing `<PROJECT_ID>`.
+These are deliberately not in the repo. Create both in `terraform/persistent/` **and** in `terraform/session/`, replacing `<PROJECT_ID>`. The contents are the same in both folders.
 
 `terraform.tfvars`
 
@@ -107,7 +126,7 @@ Your Terraform state lives in that bucket, so a new device sees the same infrast
 ### 6. Verify
 
 ```bash
-cd terraform/persistent
+cd terraform/persistent                  # then repeat in ../session
 terraform init -backend-config="backend.hcl"
 terraform validate
 terraform plan
@@ -124,7 +143,9 @@ Don't apply from two devices at the same time, and always `git pull` before you 
 | Region | `asia-south1` (Mumbai) |
 | `ansible-control` VM | `e2-medium`, 20 GB `pd-standard`, no public IP, reached over IAP SSH |
 | k3s server | 1 × `e2-standard-2` |
-| k3s agents | 2 × `e2-standard-4`, managed instance group |
+| k3s agents | 2 × `e2-standard-4`, zonal managed instance group, opportunistic updates |
+| k3s boot disks | 30 GB `pd-balanced` each |
+| Zone | `asia-south1-a` |
 | Traffic | **HTTP** (no domain yet): external HTTP load balancer → NodePort 30080 → ingress-nginx |
 | Access control | IP allowlist in ingress-nginx. Cloud Armor is unavailable (quota is 0) |
 | Routing | Separate `ticketforge-api` and `ticketforge-web` Helm umbrella charts, each with its own Ingress |
@@ -158,16 +179,19 @@ The state bucket is outside both stacks. **Never delete it between sessions.**
 
 ## 📝 Next steps
 
-### `terraform/session/`
+1. Check the estimated cost, then run `terraform apply` in `terraform/session/`. Confirm `17 to add, 0 to change, 0 to destroy`. This is where VM and networking costs start.
+2. Test SSH to the admin VM:
 
-Create it as a separate stack with backend prefix `session`, following the design decisions above:
+   ```bash
+   gcloud compute ssh ansible-control --zone asia-south1-a --tunnel-through-iap
+   ```
 
-1. VPC and subnet
-2. Firewall rules and Cloud NAT
-3. `ansible-control`, the k3s server and the agent instance group
-4. External HTTP load balancer and static IP
+3. Once the infrastructure works, update this checkpoint, open a pull request and merge.
+4. Start phase 3: Ansible and k3s.
 
-It needs its own `terraform.tfvars` and `backend.hcl`, which Git ignores. Check each plan carefully: this is where VM and networking costs start.
+Load balancer backends stay unhealthy until ingress-nginx listens on port 30080 (phase 4).
+
+If you stop before installing anything that creates persistent disks, run `terraform destroy` in `session/` only.
 
 ### To solve in later phases (k3s is not GKE)
 
@@ -178,7 +202,7 @@ It needs its own `terraform.tfvars` and `backend.hcl`, which Git ignores. Check 
 
 ---
 
-## 🔁 Session routine (once `session/` exists)
+## 🔁 Session routine
 
 **Start:** `git pull` → `terraform apply` in `session/` → run Ansible → Argo CD deploys the apps → restore the database if needed.
 
