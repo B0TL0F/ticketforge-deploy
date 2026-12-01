@@ -1,0 +1,13 @@
+plugin: google.cloud.gcp_compute
+projects:
+  - <PROJECT_ID>
+zones:
+  - asia-south1-a
+auth_kind: application
+hostnames:
+  - name
+compose:
+  ansible_host: networkInterfaces[0].networkIP
+groups:
+  k3s_server: "name == 'k3s-server'"
+  k3s_agents: "name.startswith('k3s-agent')"
